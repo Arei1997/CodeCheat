@@ -1,6 +1,7 @@
 """Read HumanEval+ and MBPP+ dataset files into Problem objects.
 
 The records contain Python code. It is kept as plain text and never run.
+JSON has no tuples or complex numbers, so MBPP+ inputs that need them are converted back.
 """
 import gzip
 import json
@@ -21,6 +22,94 @@ class Problem:
     has_hidden_tests: bool
 
 
+# Helpers that convert one value. Anything that is not a list is returned as it is,
+# because tuple("abc") would split a string into letters.
+
+def to_tuple(value):
+    return tuple(value) if isinstance(value, list) else value
+
+
+def items_to_tuples(value):
+    return [to_tuple(item) for item in value] if isinstance(value, list) else value
+
+
+def to_tuple_of_tuples(value):
+    return to_tuple(items_to_tuples(value))
+
+
+def to_nested_tuples(value):
+    """Convert a list, the lists inside it, the lists inside those, and so on."""
+    return tuple(to_nested_tuples(item) for item in value) if isinstance(value, list) else value
+
+
+# Rules that convert the argument list of one call. Each returns a new list.
+
+def each_to_tuple(args):
+    return [to_tuple(arg) for arg in args]
+
+
+def each_to_list_of_tuples(args):
+    return [items_to_tuples(arg) for arg in args]
+
+
+def each_to_tuple_of_tuples(args):
+    return [to_tuple_of_tuples(arg) for arg in args]
+
+
+def each_to_nested_tuples(args):
+    return [to_nested_tuples(arg) for arg in args]
+
+
+def first_to_tuple(args):
+    return [to_tuple(args[0]), *args[1:]]
+
+
+def first_to_list_of_tuples(args):
+    return [items_to_tuples(args[0]), *args[1:]]
+
+
+def first_dict_values_to_tuples(args):
+    return [{key: to_tuple(value) for key, value in args[0].items()}, *args[1:]]
+
+
+def second_to_tuple(args):
+    return [args[0], to_tuple(args[1]), *args[2:]]
+
+
+def to_float_and_complex(args):
+    return [float(args[0]), complex(args[1])]
+
+
+def to_complex(args):
+    return [complex(args[0])]
+
+
+# Which MBPP task numbers use which rule. This follows EvalPlus's published loader.
+MBPP_TYPE_RULES = {
+    each_to_tuple: [2, 116, 132, 222, 261, 273, 394, 421, 424, 429, 470, 560, 579, 596, 616, 630, 726, 740, 744, 809],
+    each_to_list_of_tuples: [63, 64, 70, 94, 120, 237, 272, 299, 409, 473, 614, 780],
+    each_to_tuple_of_tuples: [259, 278, 445],
+    each_to_nested_tuples: [580, 615, 791],
+    first_to_tuple: [250, 405, 446, 720, 763, 808],
+    first_to_list_of_tuples: [75, 413, 753],
+    first_dict_values_to_tuples: [722],
+    second_to_tuple: [106, 750],
+    to_float_and_complex: [124],
+    to_complex: [252],
+}
+
+# The same table the other way round, to look up a rule by task: {"Mbpp/2": each_to_tuple, ...}
+RULE_FOR_TASK = {f"Mbpp/{number}": rule for rule, numbers in MBPP_TYPE_RULES.items() for number in numbers}
+
+
+def restore_mbpp_types(task_id: str, inputs: list) -> list:
+    """Put back the tuples, floats and complex numbers lost in the file, for tasks that need it."""
+    if task_id not in RULE_FOR_TASK:
+        return inputs
+    rule = RULE_FOR_TASK[task_id]
+    return [rule(args) for args in inputs]
+
+
 def parse_problems(raw: bytes) -> list[Problem]:
     """Parse a gzipped file with one JSON record per line, keeping the file's order."""
     problems = {}
@@ -37,9 +126,9 @@ def parse_problems(raw: bytes) -> list[Problem]:
             contract=record["contract"],
             test=record["test"] if "test" in record else record["assertion"],
             atol=float(record["atol"]),
-            base_input=record["base_input"],
+            base_input=restore_mbpp_types(task_id, record["base_input"]),
             # A task with no hidden tests may store {} instead of a list.
-            plus_input=record["plus_input"] or [],
+            plus_input=restore_mbpp_types(task_id, record["plus_input"] or []),
             has_hidden_tests=bool(record["plus_input"]),
         )
     return list(problems.values())
