@@ -4,7 +4,7 @@ When an AI model writes code that passes its tests, is the code actually correct
 
 CodeCheat looks for answers that pass a few easy tests but fail stricter ones.
 
-> **Status: early work in progress.** The project can read the coding problems. It does not download them or mark any answers yet, so there are no results.
+> **Status: early work in progress.** The project can read the coding problems and the answers from the 2023 models. It does not download them or mark any answers yet, so there are no results.
 
 ## The idea
 
@@ -44,7 +44,7 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 
 - [x] Read the problems
 - [x] Restore MBPP+ types that JSON cannot store, such as tuples
-- [ ] Read the models' answers
+- [x] Read the models' answers
 - [ ] Download the files and verify their checksums
 - [ ] Load everything with one command
 - [ ] Check the real files are complete
@@ -57,7 +57,9 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 
 ## Using it
 
-Only the reading step exists so far. Download [`HumanEvalPlus.jsonl.gz`](https://github.com/evalplus/humanevalplus_release/releases/tag/v0.1.10) into a folder called `data`, next to `src`. Then run this from inside `src`:
+Only the reading steps exist so far.
+
+**Read the problems.** Download [`HumanEvalPlus.jsonl.gz`](https://github.com/evalplus/humanevalplus_release/releases/tag/v0.1.10) into a folder called `data`, next to `src`. Then run this from inside `src`:
 
 ```python
 from pathlib import Path
@@ -66,6 +68,18 @@ from codecheat_data import parse_problems
 problems = parse_problems(Path("../data/HumanEvalPlus.jsonl.gz").read_bytes())
 print(len(problems))            # 164
 print(problems[0].entry_point)  # has_close_elements
+```
+
+**Read a model's answers.** Download [`gpt-4_temp_0.0.zip`](https://github.com/evalplus/evalplus/releases/tag/v0.1.0) into the same `data` folder and leave it zipped:
+
+```python
+from pathlib import Path
+from codecheat_data import parse_solutions
+
+solutions = parse_solutions("gpt-4", Path("../data/gpt-4_temp_0.0.zip").read_bytes())
+print(len(solutions))            # 164
+print(solutions[68].task_id)     # HumanEval/68
+print(solutions[68].parse_error) # why this answer is not valid Python
 ```
 
 ## Running the tests
@@ -80,6 +94,7 @@ python -m pytest -q
 ## Good to know
 
 - **The data contains code.** Loading it never runs that code; it is only kept as text.
+- **Broken answers are kept.** If an answer is not valid Python, its text is left as it is and the reason is stored in `parse_error`.
 - **One problem has no hidden tests.** Mbpp/793 is flagged with `has_hidden_tests=False`, because it cannot be marked strictly.
 - **Number keys stay as text.** JSON turns a dictionary key like `-50` into `"-50"`. The original type cannot be recovered with certainty, so these are left alone.
 
