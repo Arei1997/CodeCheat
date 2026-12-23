@@ -49,9 +49,16 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 - [x] Load everything with one command
 - [x] Check the real files are complete
 
+**Running the answers safely**
+
+- [x] Turn any result into text and back without losing its type
+- [ ] Run one answer in a locked-down container, with time limits
+- [ ] Handle answers that use too much memory or misbehave
+- [ ] Add NumPy, which some answers may need
+
 **After that**
 
-- [ ] Run the answers safely in a container
+- [ ] Run all the answers
 - [ ] Compare easy-test and hidden-test results
 - [ ] Repeat with current models
 
@@ -115,6 +122,7 @@ Most tests use small made-up files. The 14 in `test_6_real_data.py` read the rea
 - **The data contains code.** Loading it never runs that code; it is only kept as text.
 - **Broken answers are kept.** If an answer is not valid Python, its text is left as it is and the reason is stored in `parse_error`.
 - **One problem has no hidden tests.** Mbpp/793 is flagged with `has_hidden_tests=False`, because it cannot be marked strictly.
+- **Results keep their type.** Plain JSON would turn the tuple `(1, 2)` into the list `[1, 2]`, and a right answer could then be marked wrong. `codecheat_values.py` writes the type beside each value, such as `["int","0x1"]` for `1`, and reads it back without running any code.
 - **Number keys stay as text.** JSON turns a dictionary key like `-50` into `"-50"`. The original type cannot be recovered with certainty, so these are left alone.
 
 ## Credits
