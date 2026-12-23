@@ -3,6 +3,9 @@
 Each download is checked against a known SHA-256 checksum and saved, so it is only downloaded once.
 The files contain Python code. It is kept as plain text and never run.
 JSON has no tuples or complex numbers, so MBPP+ inputs that need them are converted back.
+
+Use load_problems("mbpp") or load_solutions("gpt-4") to load by name. SOURCES lists every name.
+Run this file to load everything and print a summary.
 """
 import ast
 import gzip
@@ -218,3 +221,87 @@ def parse_solutions(model: str, raw: bytes) -> list[Solution]:
             code = answers.read(member).decode("utf-8")
             solutions[number] = Solution(model, task_id, code, find_parse_error(code))
     return [solutions[number] for number in sorted(solutions)]
+
+
+# Where downloaded files are saved: the data folder next to src.
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+
+EVALPLUS = "https://github.com/evalplus"
+HUMANEVAL_URL = f"{EVALPLUS}/humanevalplus_release/releases/download/v0.1.10/HumanEvalPlus.jsonl.gz"
+MBPP_URL = f"{EVALPLUS}/mbppplus_release/releases/download/v0.2.0/MbppPlus.jsonl.gz"
+MODELS_URL = f"{EVALPLUS}/evalplus/releases/download/v0.1.0"
+
+DATASET_SOURCES = {
+    "humaneval": Source(HUMANEVAL_URL, "272720b90ac375502c8ed23cd791c2a93dfb22a911641a494da74a426c09f101", 164),
+    "mbpp": Source(MBPP_URL, "af43697e8791c4c149bdfd6b489d8b5412507551ac20e28a439f650b8225db63", 378),
+}
+
+MODEL_CHECKSUMS = {
+    "gpt-4": "7281a89bfd683ec83ea8bdaf19e2c2d230cda2a4818ddb0761974a52f1172520",
+    "gpt-4-1106-preview": "cad51c9c1d1f0491adc79cbb5739e10891472497e391d510cbd27ed9707b6015",
+    "phind-code-llama-34b-v2": "f346e044f25c2c24f1f1affae58bfa1ad5cc375f22cd0dac1a1d2058890eea5b",
+    "code-llama-34b": "ee68f6199704ead3586efcf17c38c772c3bac0f3011170367019aa9f17e919da",
+    "mistral-7b": "5c66098f79234ec9e259145bf5c1f03070c2e6daa13e2833edf348ffbbebe24f",
+    "starcoder": "46194d49945f4954f2f51015ca1df7b5bba92ba89ed6391abcc08384d833da78",
+}
+MODEL_SOURCES = {
+    model: Source(f"{MODELS_URL}/{model}_temp_0.0.zip", checksum, 164)
+    for model, checksum in MODEL_CHECKSUMS.items()
+}
+
+# Every file we use, by name.
+SOURCES = DATASET_SOURCES | MODEL_SOURCES
+
+
+def check_name(name: str, valid_names) -> None:
+    """Raise ValueError, listing the valid names, if the name is not one of them."""
+    if name not in valid_names:
+        raise ValueError(f"unknown name: {name}. Choose one of: {', '.join(valid_names)}")
+
+
+def check_count(name: str, records: list, expected: int) -> None:
+    """Raise ValueError if there are too few or too many records."""
+    if len(records) != expected:
+        raise ValueError(f"{name} has {len(records)} records, expected {expected}")
+
+
+def load_problems(name: str, data_dir: Path = DATA_DIR) -> list[Problem]:
+    """Load a dataset by name, downloading it the first time."""
+    check_name(name, DATASET_SOURCES)
+    source = SOURCES[name]
+    problems = parse_problems(fetch(source, data_dir))
+    check_count(name, problems, source.count)
+    return problems
+
+
+def load_solutions(model: str, data_dir: Path = DATA_DIR) -> list[Solution]:
+    """Load one model's answers by name, downloading them the first time."""
+    check_name(model, MODEL_SOURCES)
+    source = SOURCES[model]
+    solutions = parse_solutions(model, fetch(source, data_dir))
+    check_count(model, solutions, source.count)
+    return solutions
+
+
+def main() -> None:
+    """Load every dataset and model, and print a short summary."""
+    print("Datasets")
+    for name in DATASET_SOURCES:
+        problems = load_problems(name)
+        print(f"  {name}: {len(problems)} problems")
+        without_hidden_tests = [problem.task_id for problem in problems if not problem.has_hidden_tests]
+        if without_hidden_tests:
+            print(f"    without hidden tests: {', '.join(without_hidden_tests)}")
+
+    print("Models")
+    total_unparsable = 0
+    for model in MODEL_SOURCES:
+        solutions = load_solutions(model)
+        unparsable = sum(solution.parse_error is not None for solution in solutions)
+        total_unparsable += unparsable
+        print(f"  {model}: {len(solutions)} answers, {unparsable} can't be parsed")
+    print(f"Answers that can't be parsed, all models: {total_unparsable}")
+
+
+if __name__ == "__main__":
+    main()
