@@ -1,10 +1,15 @@
-"""Read HumanEval+ and MBPP+ dataset files into Problem objects.
+"""Read HumanEval+ and MBPP+ dataset files into Problem objects, and model answers into Solution objects.
 
-The records contain Python code. It is kept as plain text and never run.
+Both contain Python code. It is kept as plain text and never run.
 JSON has no tuples or complex numbers, so MBPP+ inputs that need them are converted back.
 """
+import ast
 import gzip
+import io
 import json
+import re
+import warnings
+import zipfile
 from dataclasses import dataclass
 
 
@@ -20,6 +25,14 @@ class Problem:
     base_input: list
     plus_input: list
     has_hidden_tests: bool
+
+
+@dataclass(frozen=True)
+class Solution:
+    model: str
+    task_id: str
+    code: str
+    parse_error: str | None  # None means Python can parse the code
 
 
 # Helpers that convert one value. Anything that is not a list is returned as it is,
@@ -132,3 +145,32 @@ def parse_problems(raw: bytes) -> list[Problem]:
             has_hidden_tests=bool(record["plus_input"]),
         )
     return list(problems.values())
+
+
+def find_parse_error(code: str) -> str | None:
+    """Check that the code is valid Python without running it. Return what is wrong, or None."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            ast.parse(code)
+        # Mostly SyntaxError. Odd code, such as very deep nesting, can cause the others.
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+            return f"{type(error).__name__}: {error}"
+    return None
+
+
+def parse_solutions(model: str, raw: bytes) -> list[Solution]:
+    """Read one model's zip of answers in memory, in task number order."""
+    solutions = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as answers:
+        for member in answers.infolist():
+            match = re.search(r"(^|/)HumanEval_(\d+)/0\.py$", member.filename)
+            if not match:
+                continue
+            number = int(match[2])
+            task_id = f"HumanEval/{number}"
+            if number in solutions:
+                raise ValueError(f"duplicate task_id: {task_id}")
+            code = answers.read(member).decode("utf-8")
+            solutions[number] = Solution(model, task_id, code, find_parse_error(code))
+    return [solutions[number] for number in sorted(solutions)]
