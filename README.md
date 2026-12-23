@@ -4,7 +4,7 @@ When an AI model writes code that passes its tests, is the code actually correct
 
 CodeCheat looks for answers that pass a few easy tests but fail stricter ones.
 
-> **Status: early work in progress.** The project can read the coding problems and the answers from the 2023 models. It does not download them or mark any answers yet, so there are no results.
+> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It does not mark any answers yet, so there are no results.
 
 ## The idea
 
@@ -45,7 +45,7 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 - [x] Read the problems
 - [x] Restore MBPP+ types that JSON cannot store, such as tuples
 - [x] Read the models' answers
-- [ ] Download the files and verify their checksums
+- [x] Download the files and verify their checksums
 - [ ] Load everything with one command
 - [ ] Check the real files are complete
 
@@ -57,29 +57,39 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 
 ## Using it
 
-Only the reading steps exist so far.
+Run these examples from inside `src`. Files are saved in a folder called `data`, next to `src`.
 
-**Read the problems.** Download [`HumanEvalPlus.jsonl.gz`](https://github.com/evalplus/humanevalplus_release/releases/tag/v0.1.10) into a folder called `data`, next to `src`. Then run this from inside `src`:
+**Download and read the problems.** The `sha256` value is a checksum: a fingerprint of the file's contents. If the download does not match it, you get an error and nothing is saved. Next time, the saved copy is checked and used instead.
 
 ```python
 from pathlib import Path
-from codecheat_data import parse_problems
+from codecheat_data import Source, fetch, parse_problems
 
-problems = parse_problems(Path("../data/HumanEvalPlus.jsonl.gz").read_bytes())
+source = Source(
+    url="https://github.com/evalplus/humanevalplus_release/releases/download/v0.1.10/HumanEvalPlus.jsonl.gz",
+    sha256="272720b90ac375502c8ed23cd791c2a93dfb22a911641a494da74a426c09f101",
+    count=164,  # how many problems the file should hold (not checked yet)
+)
+problems = parse_problems(fetch(source, Path("../data")))
 print(len(problems))            # 164
 print(problems[0].entry_point)  # has_close_elements
 ```
 
-**Read a model's answers.** Download [`gpt-4_temp_0.0.zip`](https://github.com/evalplus/evalplus/releases/tag/v0.1.0) into the same `data` folder and leave it zipped:
+**Download and read a model's answers.**
 
 ```python
 from pathlib import Path
-from codecheat_data import parse_solutions
+from codecheat_data import Source, fetch, parse_solutions
 
-solutions = parse_solutions("gpt-4", Path("../data/gpt-4_temp_0.0.zip").read_bytes())
-print(len(solutions))            # 164
-print(solutions[68].task_id)     # HumanEval/68
-print(solutions[68].parse_error) # why this answer is not valid Python
+source = Source(
+    url="https://github.com/evalplus/evalplus/releases/download/v0.1.0/gpt-4_temp_0.0.zip",
+    sha256="7281a89bfd683ec83ea8bdaf19e2c2d230cda2a4818ddb0761974a52f1172520",
+    count=164,
+)
+solutions = parse_solutions("gpt-4", fetch(source, Path("../data")))
+print(len(solutions))             # 164
+print(solutions[68].task_id)      # HumanEval/68
+print(solutions[68].parse_error)  # why Python can't parse this answer
 ```
 
 ## Running the tests

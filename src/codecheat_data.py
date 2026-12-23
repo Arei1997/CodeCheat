@@ -1,16 +1,32 @@
-"""Read HumanEval+ and MBPP+ dataset files into Problem objects, and model answers into Solution objects.
+"""Download data files, and read them: HumanEval+ and MBPP+ into Problem objects, model answers into Solution objects.
 
-Both contain Python code. It is kept as plain text and never run.
+Each download is checked against a known SHA-256 checksum and saved, so it is only downloaded once.
+The files contain Python code. It is kept as plain text and never run.
 JSON has no tuples or complex numbers, so MBPP+ inputs that need them are converted back.
 """
 import ast
 import gzip
+import hashlib
 import io
 import json
+import os
 import re
+import urllib.request
 import warnings
 import zipfile
 from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Source:
+    url: str
+    sha256: str
+    count: int  # how many problems or answers the file should hold
+
+
+class ChecksumError(Exception):
+    """A file's contents are not what we expected."""
 
 
 @dataclass(frozen=True)
@@ -33,6 +49,34 @@ class Solution:
     task_id: str
     code: str
     parse_error: str | None  # None means Python can parse the code
+
+
+def verify_checksum(raw: bytes, expected: str, message: str) -> None:
+    """Raise ChecksumError, starting with the given message, if the SHA-256 is not the expected one."""
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != expected:
+        raise ChecksumError(f"{message}\nExpected SHA-256: {expected}\nActual SHA-256:   {actual}")
+
+
+def fetch(source: Source, data_dir: Path) -> bytes:
+    """Return the file's contents from the saved copy, or download and save it if there is none."""
+    name = source.url.split("/")[-1]
+    path = data_dir / name
+    if path.exists():
+        raw = path.read_bytes()
+        verify_checksum(raw, source.sha256, f"The saved file {path} is damaged. Delete it and try again.")
+        return raw
+
+    with urllib.request.urlopen(source.url, timeout=60) as response:
+        raw = response.read()
+    verify_checksum(raw, source.sha256, f"The download of {name} is not the expected file. It was not saved.")
+
+    # Save under a temporary name first, so a crash never leaves half a file under the real name.
+    data_dir.mkdir(parents=True, exist_ok=True)
+    temporary = data_dir / f"{name}.part"
+    temporary.write_bytes(raw)
+    os.replace(temporary, path)
+    return raw
 
 
 # Helpers that convert one value. Anything that is not a list is returned as it is,
