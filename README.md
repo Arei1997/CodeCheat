@@ -1,4 +1,4 @@
-# CodeCheat
+# does code cheat?
 
 When an AI model writes code that passes its tests, is the code actually correct?
 
