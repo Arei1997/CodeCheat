@@ -46,7 +46,7 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 - [x] Restore MBPP+ types that JSON cannot store, such as tuples
 - [x] Read the models' answers
 - [x] Download the files and verify their checksums
-- [ ] Load everything with one command
+- [x] Load everything with one command
 - [ ] Check the real files are complete
 
 **After that**
@@ -57,44 +57,49 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 
 ## Using it
 
-Run these examples from inside `src`. Files are saved in a folder called `data`, next to `src`.
+You need Python 3.10 or later (developed on 3.14). There is nothing else to install.
 
-**Download and read the problems.** The `sha256` value is a checksum: a fingerprint of the file's contents. If the download does not match it, you get an error and nothing is saved. Next time, the saved copy is checked and used instead.
+**Load everything and print a summary:**
 
-```python
-from pathlib import Path
-from codecheat_data import Source, fetch, parse_problems
-
-source = Source(
-    url="https://github.com/evalplus/humanevalplus_release/releases/download/v0.1.10/HumanEvalPlus.jsonl.gz",
-    sha256="272720b90ac375502c8ed23cd791c2a93dfb22a911641a494da74a426c09f101",
-    count=164,  # how many problems the file should hold (not checked yet)
-)
-problems = parse_problems(fetch(source, Path("../data")))
-print(len(problems))            # 164
-print(problems[0].entry_point)  # has_close_elements
+```
+python src/codecheat_data.py
 ```
 
-**Download and read a model's answers.**
+```
+Datasets
+  humaneval: 164 problems
+  mbpp: 378 problems
+    without hidden tests: Mbpp/793
+Models
+  gpt-4: 164 answers, 1 can't be parsed
+  gpt-4-1106-preview: 164 answers, 0 can't be parsed
+  phind-code-llama-34b-v2: 164 answers, 0 can't be parsed
+  code-llama-34b: 164 answers, 4 can't be parsed
+  mistral-7b: 164 answers, 3 can't be parsed
+  starcoder: 164 answers, 1 can't be parsed
+Answers that can't be parsed, all models: 9
+```
+
+"Can't be parsed" means the answer is not valid Python, for example because it was cut off. The numbers could differ slightly on another version of Python.
+
+The first run downloads about 2 MB into a folder called `data`. After that, the saved copies are used. Every file is checked against a checksum (a fingerprint of its contents) and must hold the expected number of records, or you get an error.
+
+**Load by name in your own code.** Run this from inside `src`:
 
 ```python
-from pathlib import Path
-from codecheat_data import Source, fetch, parse_solutions
+from codecheat_data import load_problems, load_solutions
 
-source = Source(
-    url="https://github.com/evalplus/evalplus/releases/download/v0.1.0/gpt-4_temp_0.0.zip",
-    sha256="7281a89bfd683ec83ea8bdaf19e2c2d230cda2a4818ddb0761974a52f1172520",
-    count=164,
-)
-solutions = parse_solutions("gpt-4", fetch(source, Path("../data")))
-print(len(solutions))             # 164
+problems = load_problems("humaneval")  # or "mbpp"
+print(problems[0].entry_point)    # has_close_elements
+
+solutions = load_solutions("gpt-4")    # or any model in the summary above
 print(solutions[68].task_id)      # HumanEval/68
 print(solutions[68].parse_error)  # why Python can't parse this answer
 ```
 
 ## Running the tests
 
-You need Python 3.10 or later (developed on 3.14). The code uses only the standard library. The tests need [pytest](https://docs.pytest.org):
+The tests need [pytest](https://docs.pytest.org):
 
 ```
 pip install pytest
