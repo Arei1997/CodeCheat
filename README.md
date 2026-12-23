@@ -55,6 +55,8 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 - [ ] Compare easy-test and hidden-test results
 - [ ] Repeat with current models
 
+Study plan fixed on 23 December 2026, before any model answer was run. SHA-256: `7f881b9d8c23ae369bf6d6d2570631765f2988720a7f5d54d8766a00a30f81fa`
+
 ## Using it
 
 You need Python 3.10 or later (developed on 3.14). There is nothing else to install.
