@@ -47,7 +47,7 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 - [x] Read the models' answers
 - [x] Download the files and verify their checksums
 - [x] Load everything with one command
-- [ ] Check the real files are complete
+- [x] Check the real files are complete
 
 **After that**
 
@@ -105,6 +105,8 @@ The tests need [pytest](https://docs.pytest.org):
 pip install pytest
 python -m pytest -q
 ```
+
+Most tests use small made-up files. The 14 in `test_6_real_data.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of those 14 compare counts measured on Python 3.14, so they are skipped on other versions.
 
 ## Good to know
 
