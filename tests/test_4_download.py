@@ -110,7 +110,7 @@ def test_failed_final_rename_leaves_no_file_under_the_final_name(
 def test_file_missing_from_the_server_is_an_error_and_saves_nothing(codecheat, publish, tmp_path, filename, raw):
     source = publish(filename, raw)
     (tmp_path / "server" / filename).unlink()
-    with pytest.raises(OSError):                    # Python's download errors are kinds of OSError
+    with pytest.raises(OSError):                    # "not found" errors are a kind of OSError
         codecheat.fetch(source, tmp_path / "data")
     assert files_under(tmp_path) == set()
 
