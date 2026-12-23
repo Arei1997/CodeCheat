@@ -4,7 +4,7 @@ When an AI model writes code that passes its tests, is the code actually correct
 
 CodeCheat looks for answers that pass a few easy tests but fail stricter ones.
 
-> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It does not mark any answers yet, so there are no results.
+> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It can also run a piece of code safely in a container. It does not mark any answers yet, so there are no results.
 
 ## The idea
 
@@ -52,7 +52,7 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 **Running the answers safely**
 
 - [x] Turn any result into text and back without losing its type
-- [ ] Run one answer in a locked-down container, with time limits
+- [x] Run one answer in a locked-down container, with time limits
 - [ ] Handle answers that use too much memory or misbehave
 - [ ] Add NumPy, which some answers may need
 
@@ -66,7 +66,7 @@ Study plan fixed on 23 December 2026, before any model answer was run. SHA-256: 
 
 ## Using it
 
-You need Python 3.10 or later (developed on 3.14). There is nothing else to install.
+You need Python 3.10 or later (developed on 3.14). Loading the data needs nothing else. Running code also needs [Docker](https://docs.docker.com/get-started/get-docker/).
 
 **Load everything and print a summary:**
 
@@ -106,6 +106,39 @@ print(solutions[68].task_id)      # HumanEval/68
 print(solutions[68].parse_error)  # why Python can't parse this answer
 ```
 
+**Run some code in the container.** Start Docker, and download the Python image once:
+
+```
+docker pull python@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+```
+
+Then, from inside `src`:
+
+```python
+from codecheat_sandbox import run_answer
+from codecheat_values import decode
+
+result = run_answer("def double(n): return n + 2", "double", [[2], [-3], ["x"]])
+for call in result.calls:
+    print(call.outcome, decode(call.value) if call.value else call.error)
+```
+
+```
+returned 4
+returned -1
+error TypeError
+```
+
+The code never runs on your computer itself. It runs in a container with no network, no administrator rights, none of your files, 4 GB of memory and 5 seconds for each input. If an input takes too long, the container is removed and the next input gets a new one. A container is a strong wall, but not a perfect one.
+
+Containers are removed after every run. If Python itself is killed halfway, one can be left behind. When nothing is running, this lists any that are left:
+
+```
+docker ps -a --filter label=codecheat=runner
+```
+
+To remove one, use `docker rm -f` followed by its name.
+
 ## Running the tests
 
 The tests need [pytest](https://docs.pytest.org):
@@ -116,6 +149,8 @@ python -m pytest -q
 ```
 
 Most tests use small made-up files. The 14 in `test_6_real_data.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of those 14 compare counts measured on Python 3.14, so they are skipped on other versions.
+
+Most tests in `test_8_sandbox.py` need Docker and the Python image, and are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take about half a minute.
 
 ## Good to know
 
