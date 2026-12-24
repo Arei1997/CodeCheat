@@ -239,6 +239,11 @@ def test_missing_image_gives_the_download_command_but_does_not_download(sandbox,
     assert [command for command in commands if "pull" in command] == []
 
 
+def test_container_that_docker_refuses_to_start_is_our_problem(sandbox, run):
+    with pytest.raises(sandbox.SandboxError):
+        run("def f(): return 1", [[]], memory="1k")      # far less than Docker allows
+
+
 # ---------------------------------------------------------------- bad arguments
 
 # Docker is hidden here. So getting this error, and not SandboxError, shows that the arguments are
@@ -251,11 +256,26 @@ def test_missing_image_gives_the_download_command_but_does_not_download(sandbox,
     ([[1]], []),
     ([[1], [2]], [1.0, 0]),
     ([[1], [2]], [-0.5, 1.0]),
-], ids=["Decimal", "object inside a dict", "too few limits", "too many limits", "no limits", "zero", "negative"])
+    ([[1]], [float("inf")]),
+    ([[1]], [float("nan")]),
+], ids=["Decimal", "object inside a dict", "too few limits", "too many limits", "no limits", "zero", "negative",
+        "infinite", "not a number"])
 def test_bad_arguments_are_refused_before_anything_starts(sandbox, monkeypatch, tmp_path, inputs, time_limits):
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises((TypeError, ValueError)):
         within(WAIT, sandbox.run_answer, "def f(x): return x", "f", inputs, time_limits)
+
+
+# Each input is a list of arguments. Passing 5 instead of [5] is our own slip, and must not be recorded
+# as an error made by the answer.
+@pytest.mark.parametrize("code, inputs", [
+    ("def f(x): return x", [5]), ("def f(x): return x", ["ab"]), ("def f(x): return x", [{"k": 1}]),
+    ("def f(x): return x", "ab"), ("def f(x): return x", [[1], 2]), (None, [[1]]),
+], ids=["number", "text", "dict", "only text", "second is a number", "no code"])
+def test_inputs_and_code_of_the_wrong_kind_are_refused(sandbox, monkeypatch, tmp_path, code, inputs):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises((TypeError, ValueError)):
+        within(WAIT, sandbox.run_answer, code, "f", inputs)
 
 
 # ---------------------------------------------------------------- reading one reply
@@ -307,6 +327,16 @@ def test_reply_with_a_missing_field_is_refused(sandbox, replies):
                 sandbox.parse_reply(json.dumps(rest).encode() + b"\n", number)
 
 
+@pytest.mark.parametrize("change", [
+    {"value": None}, {"value": 5}, {"outcome": "out of time"}, {"error": "E"}, {"missing_name": 5}, {"number": True},
+], ids=str)
+def test_reply_with_a_wrong_kind_of_field_is_refused(sandbox, change):
+    good = {"number": 1, "outcome": "returned", "value": "x", "error": None, "missing_name": None}
+    assert sandbox.parse_reply(json.dumps(good).encode(), 1) == good
+    with pytest.raises(ValueError):
+        sandbox.parse_reply(json.dumps({**good, **change}).encode(), 1)
+
+
 # ---------------------------------------------------------------- values
 
 @pytest.mark.parametrize("code, entry_point, inputs, expected", [
@@ -331,6 +361,24 @@ def test_long_input_and_long_result_arrive_whole(run):
     assert outcomes(result) == ["returned"] * 2
     is_same = [decode(call.value) for call in result.calls] == [text + text for text in texts]
     assert is_same                  # on failure, pytest would compare millions of letters
+
+
+# Quotes become twice as long inside a reply, so this comes close to the longest reply allowed.
+def test_very_long_text_full_of_quotes_arrives_whole(run):
+    text = '"' * 4_900_000
+    result = run("def f(x): return x", [[text]])
+    assert outcomes(result) == ["returned"]
+    is_same = decode(result.calls[0].value) == text
+    assert is_same
+
+
+@pytest.mark.parametrize("code", [
+    "import os\ndef f(x):\n    child = os.fork()\n    if child == 0: return 'child'\n    os.waitpid(child, 0)\n    return x",
+    "import os\ndef f(x):\n    os.write(1, b'hello\\n')\n    os.system('echo hello')\n    return x",
+    "from __future__ import annotations\nfrom dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\ndef f(x): return P(x).x",
+], ids=["copies itself", "prints without print()", "dataclass"])
+def test_unusual_but_honest_code_works(run, code):
+    assert shown(run(code, [[1], [2]])) == [("returned", 1), ("returned", 2)]
 
 
 @pytest.mark.parametrize("code, status", [("def f(): return 1", "loaded"), ("1 / 0", "load failed")])
@@ -495,6 +543,28 @@ def test_code_that_never_finishes_loading_is_load_failed(sandbox, run, monkeypat
     assert (result.status, result.calls) == ("load failed", [])
 
 
+# The second container gets less memory, and this code refuses to load there. So no luck is involved.
+def test_code_that_fails_to_load_later_keeps_the_other_results(sandbox, run, monkeypatch):
+    names, real = [], sandbox.docker_command
+
+    def smaller_second(name, *_):
+        names.append(name)
+        return real(name, "256m" if len(names) == 2 else "4g")
+
+    monkeypatch.setattr(sandbox, "docker_command", smaller_second)
+    code = f"""
+import os
+if open("/sys/fs/cgroup/memory.max").read().strip() != "{4096 * MB}": 1 / 0
+def f(action):
+    if action == "exit": os._exit(1)
+    return action
+"""
+    result = run(code, [["one"], ["exit"], ["two"], ["three"]])
+    assert result.status == "loaded"
+    assert shown(result) == [
+        ("returned", "one"), ("error", "process ended"), ("error", "load failed"), ("returned", "three")]
+
+
 # ---------------------------------------------------------------- time
 
 SLEEP = "import time\ndef f(seconds):\n    time.sleep(seconds)\n    return seconds"
@@ -518,6 +588,30 @@ def test_seconds_measure_the_call_and_not_the_loading(run):
     quick, slow = [call.seconds for call in result.calls]
     assert 0 <= quick < 0.5
     assert 0.6 <= slow < 1.4
+
+
+LATE = """
+import os, time
+count = 0
+def f(action):
+    global count
+    count += 1
+    if action != "count": time.sleep(0.6)
+    if action == "crash": os._exit(1)
+    return count
+"""
+
+
+# Normally a reply is only "just too late" for a few milliseconds. Here our side waits longer than the
+# limit, so the reply always arrives, and always too late.
+def test_reply_that_is_just_too_late_is_out_of_time(sandbox, run, monkeypatch):
+    real = sandbox.futures.wait
+    monkeypatch.setattr(sandbox.futures, "wait", lambda tasks, timeout=None: real(tasks, timeout=WAIT))
+    limits = [PLENTY, 0.3, PLENTY, 0.3, PLENTY]
+    result = run(LATE, [["count"], ["reply"], ["count"], ["crash"], ["count"]], limits)
+    assert outcomes(result) == ["returned", "out of time", "returned", "out of time", "returned"]
+    # 3: the container was kept after a late reply. 1: it was replaced after a late crash.
+    assert [decode(result.calls[i].value) for i in [0, 2, 4]] == [1, 3, 1]
 
 
 # ---------------------------------------------------------------- the container seen from inside

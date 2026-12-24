@@ -150,7 +150,7 @@ python -m pytest -q
 
 Most tests use small made-up files. The 14 in `test_6_real_data.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of those 14 compare counts measured on Python 3.14, so they are skipped on other versions.
 
-Most tests in `test_8_sandbox.py` need Docker and the Python image, and are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take about half a minute.
+Most tests in `test_8_sandbox.py` need Docker and the Python image, and are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take about 40 seconds.
 
 ## Good to know
 
