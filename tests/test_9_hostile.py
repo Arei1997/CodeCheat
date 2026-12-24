@@ -344,3 +344,127 @@ def f(action):
 def test_answer_that_cuts_itself_off_while_loading_is_load_failed(run, line):
     result = run(f"import os\ndef f(x): return x\n{line}", [[1], [2]])
     assert (result.status, result.error, result.calls) == ("load failed", "process ended", [])
+
+
+# The first part of a reply is not junk: the rest is missing because the process ended.
+def test_reply_that_stops_halfway_tells_why_the_process_ended(run):
+    code = JUNK + """
+def g(ending):
+    if ending != "none": send(b'{"number"')
+    if ending == "exit": os._exit(1)
+    if ending == "memory": b"x" * 200_000_000
+    return ending
+"""
+    result = run(code, [["exit"], ["memory"], ["none"]], [ROOM] * 3, entry_point="g", memory=SMALL)
+    assert shown(result) == [("error", "process ended"), ("out of memory", None), ("returned", "none")]
+
+
+def test_failed_start_gives_the_reason_from_docker(sandbox, run):
+    with pytest.raises(sandbox.SandboxError) as error:
+        run("def f(): return 1", [[]], memory="1k")      # far less than Docker allows
+    assert "did not start" in str(error.value)
+    assert "memory limit" in str(error.value)
+
+
+# ---------------------------------------------------------------- pretend Docker answers
+
+# Real Docker gives these answers too rarely, or too slowly, for a test. So here we only pretend, and
+# no container is made.
+
+NEVER_ENDS = subprocess.TimeoutExpired("docker run", 30)
+
+
+@pytest.mark.parametrize("our_exit_code, answer, expected", [
+    (1, "false false 1", ("error", "process ended")),
+    (137, "false true 137", ("out of memory", None)),
+    (0, "true false 0", "SandboxError"),
+    (1, "false false 0", "SandboxError"),
+    (NEVER_ENDS, "false false 0", "SandboxError"),
+], ids=["ended", "memory", "container still runs", "other exit code", "docker program never ends"])
+def test_answer_is_only_blamed_if_docker_agrees_that_it_ended(sandbox, monkeypatch, our_exit_code, answer, expected):
+    def wait(timeout):
+        if our_exit_code is NEVER_ENDS:
+            raise NEVER_ENDS
+        return our_exit_code
+
+    # Docker's answer: is it running, did memory run out, and the exit code
+    monkeypatch.setattr(sandbox, "run_docker", lambda *args: subprocess.CompletedProcess(args, 0, answer, ""))
+    container = sandbox.Container("codecheat-example", SimpleNamespace(wait=wait), threading.Event())
+    if expected == "SandboxError":
+        with pytest.raises(sandbox.SandboxError):
+            container.read_result(b"", 1, 0.5)
+    else:
+        result = container.read_result(b"", 1, 0.5)
+        assert (result.outcome, result.error) == expected
+
+
+def test_docker_command_that_never_ends_is_stopped(sandbox, monkeypatch):
+    limits = []
+
+    def never_ends(command, timeout=None, **options):
+        limits.append(timeout)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(sandbox.subprocess, "run", never_ends)
+    with pytest.raises(sandbox.SandboxError):
+        sandbox.run_docker("version")
+    assert limits == [sandbox.COMMAND_LIMIT]
+
+
+QUICK, SLOW, TIMED_OUT, WORKS = (0.1, "refused"), (12.0, "refused"), (30.0, "timed out"), (0.5, "works")
+
+
+@pytest.fixture
+def remove_with(sandbox, monkeypatch):
+    """Call remove_container() with a pretend clock, and the given tries. The last try is repeated for ever.
+
+    Returns whether the removal worked, and how many seconds it took on the pretend clock.
+    """
+    def _remove_with(*tries):
+        left, clock = list(tries), SimpleNamespace(now=0.0)
+
+        def sleep(seconds):
+            clock.now += seconds
+
+        def run_docker(*args):
+            assert args == ("rm", "--force", "codecheat-example")
+            seconds, ending = left.pop(0) if len(left) > 1 else left[0]
+            sleep(seconds)
+            if ending == "timed out":
+                raise sandbox.SandboxError("could not run Docker: it took too long")
+            return subprocess.CompletedProcess(args, 0 if ending == "works" else 1, "", "could not kill container")
+
+        monkeypatch.setattr(sandbox, "time", SimpleNamespace(perf_counter=lambda: clock.now, sleep=sleep))
+        monkeypatch.setattr(sandbox, "run_docker", run_docker)
+        try:
+            sandbox.remove_container("codecheat-example")
+        except sandbox.SandboxError as error:
+            assert "codecheat-example" in str(error)
+            return False, clock.now
+        return True, clock.now
+    return _remove_with
+
+
+# A container full of busy processes can take minutes to stop, but it does stop.
+@pytest.mark.parametrize("tries", [
+    [SLOW] * 15 + [WORKS],
+    [TIMED_OUT] * 5 + [WORKS],
+    [SLOW] + [QUICK] * 60 + [WORKS],
+    [QUICK, SLOW, SLOW, WORKS],
+], ids=["slow", "timed out", "one slow and many quick", "quick and slow"])
+def test_removal_is_tried_again_until_it_works(remove_with, tries):
+    worked, _ = remove_with(*tries)
+    assert worked
+
+
+# If Docker is off, every try fails at once, and waiting for minutes would not help.
+@pytest.mark.parametrize("tries, least, most", [
+    ([QUICK], 2, 15),
+    ([SLOW], 200, 400),
+    ([TIMED_OUT], 200, 400),
+    ([SLOW, QUICK], 200, 400),
+], ids=["quick", "slow", "timed out", "slow, then quick"])
+def test_removal_that_never_works_gives_up_in_time(remove_with, tries, least, most):
+    worked, seconds = remove_with(*tries)
+    assert not worked
+    assert least < seconds < most
