@@ -10,13 +10,14 @@ Each request and each reply is one line of text, and every request gets exactly 
     request 2, 3, ...   the arguments of one call, written by encode()
 
 A reply is a JSON object: {"number": 2, "outcome": "returned", "value": "...", "error": null, "missing_name": null}
+The outcome can also be "error", "out of memory" or "too large". The last two have no other details.
 """
 import json
 import os
 import sys
 import types
 
-from codecheat_values import class_name, decode, encode
+from codecheat_values import TooLarge, class_name, decode, encode
 
 MAX_NAME = 200      # characters. A class name can be millions of letters long.
 
@@ -76,16 +77,22 @@ def call(function, line: bytes):
 def attempt(action, *args) -> dict:
     """Do something that runs the answer's code, and describe how it ended."""
     try:
-        value = encode(action(*args), allow_unusual=True)
+        result = action(*args)
+        # Only this step can be "too large". If the answer itself raises TooLarge, that is an ordinary error.
+        try:
+            value = encode(result, allow_unusual=True)
+        except TooLarge:
+            return report("too large")
+    except MemoryError:
+        return report("out of memory")
     except BaseException as error:      # also SystemExit and KeyboardInterrupt
-        return describe(error)
-    return {"outcome": "returned", "value": value, "error": None, "missing_name": None}
+        # This must not run any code from the error, because its class may come from the answer.
+        return report("error", error=class_name(type(error))[:MAX_NAME], missing_name=missing_name(error))
+    return report("returned", value=value)
 
 
-def describe(error: BaseException) -> dict:
-    """Name the error without running any code from it, because its class may come from the answer."""
-    cls = type(error)
-    return {"outcome": "error", "value": None, "error": class_name(cls)[:MAX_NAME], "missing_name": missing_name(error)}
+def report(outcome: str, value: str | None = None, error: str | None = None, missing_name: str | None = None) -> dict:
+    return {"outcome": outcome, "value": value, "error": error, "missing_name": missing_name}
 
 
 def missing_name(error: BaseException) -> str | None:
