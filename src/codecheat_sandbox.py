@@ -10,6 +10,10 @@ this file sends it one request at a time and waits for one line of reply. This s
 if there is no reply when time is up, it removes the whole container, which the answer cannot prevent.
 The inputs that are left continue in a new container.
 
+If the replies stop, we ask Docker why. If the container used too much memory or ended, that is recorded
+for the answer. If Docker cannot tell us, or we lost the connection to a container that did not end,
+run_answer() raises SandboxError instead. ran_out_of_memory() lists what Docker cannot tell apart.
+
 Replies may come from code we do not trust. They are only read as text, up to a length limit.
 """
 import json
@@ -32,11 +36,16 @@ TIME_LIMIT = 5.0        # seconds for one call, unless the caller gives other li
 LOAD_LIMIT = 30.0       # seconds for loading the answer's code
 START_LIMIT = 60.0      # seconds for starting a container, before the answer is sent to it
 COMMAND_LIMIT = 30.0    # seconds for a short Docker command, such as removing a container
+REMOVE_LIMIT = 300.0    # seconds to keep trying to remove a container that Docker cannot stop in time
+REMOVE_QUICK = 5.0      # seconds to keep trying if every try fails quickly. A try longer than this is slow.
+REMOVE_PAUSE = 1.0      # seconds between two tries
 MEMORY = "4g"
 
 # Inside a reply, the value's text is written as JSON once more. That makes it at most twice as long.
 MAX_REPLY = 2 * MAX_TEXT + 10_000       # bytes
 REPLY_FIELDS = {"number", "outcome", "value", "error", "missing_name"}
+MAX_QUOTES = 16         # around the five field names and at most three texts
+MAX_OUTSIDE = 200       # characters that are not inside a text. An honest reply has about 50.
 
 # The first program in the container. It reads our two helper files from the first line of its input,
 # because the container cannot see any files of this computer.
@@ -59,11 +68,14 @@ class SandboxError(Exception):
 
 @dataclass(frozen=True)
 class CallResult:
-    outcome: str                # "returned", "error" or "out of time"
+    # "returned", "error", "out of time", "out of memory" or "too large". Too large means that the call
+    # did return a value, but one that is too long or too deeply nested to record.
+    outcome: str
     # Measured on this side, so it includes sending the input and getting the value back as text. For
     # millions of characters that can take over a second. Compare it only with times measured the same way.
     seconds: float
-    # The returned value as text, stored as it was received. decode() raises ValueError if it cannot read
+    # Only an outcome "returned" has a value, and only an outcome "error" has an error.
+    # The value is text, stored as it was received. decode() raises ValueError if it cannot read
     # it, so be ready for that: the text comes from the container, where the untrusted code runs.
     value: str | None
     error: str | None           # the name of the error, or "process ended", "bad reply" or "load failed"
@@ -73,7 +85,7 @@ class CallResult:
 @dataclass(frozen=True)
 class AnswerResult:
     status: str                 # "loaded", "load failed", "function missing" or "missing library"
-    error: str | None           # why it did not load
+    error: str | None           # why it did not load: the name of the error, or for example "out of memory"
     missing_name: str | None
     image: str
     calls: list[CallResult]     # one for each input, or empty if the answer did not load
@@ -115,20 +127,51 @@ def check_docker() -> None:
 
 
 def remove_container(name: str) -> None:
-    """Stop and remove one container. Docker also counts it as a success if it was never made."""
-    removal = run_docker("rm", "--force", name)
-    if removal.returncode != 0:
-        raise SandboxError(f"could not remove the container {name}: {removal.stderr.strip()}")
+    """Stop and remove one container. Docker also counts it as a success if it was never made.
+
+    If many processes in the container keep the memory full, they can take minutes to end. Docker then gives
+    up after about 12 seconds, so we try again. This usually works in the end, but that is not certain. The
+    last try can start just before REMOVE_LIMIT, so the worst case is about 5 and a half minutes.
+    """
+    start = time.perf_counter()
+    limit = REMOVE_QUICK        # enough if Docker cannot be used at all, because then every try fails at once
+    while True:
+        try_start = time.perf_counter()
+        try:
+            removal = run_docker("rm", "--force", name)
+            if removal.returncode == 0:
+                return
+            problem = removal.stderr.strip()
+        except SandboxError as error:       # for example, this try took too long
+            problem = str(error)
+        now = time.perf_counter()
+        if now - try_start > REMOVE_QUICK:
+            limit = REMOVE_LIMIT        # Docker is busy with this container, so waiting longer can help
+        if now - start > limit:
+            raise SandboxError(f"could not remove the container {name}: {problem}")
+        time.sleep(REMOVE_PAUSE)
 
 
 # ---------------------------------------------------------------- one container
 
+def check_shape(text: str) -> None:
+    """Raise ValueError if the reply has more parts than an honest one, before anything is built from it.
+
+    Millions of tiny parts, such as [],[],[], would take far more memory than the text itself.
+    """
+    # Inside a text, a backslash is written as \\ and a quote as \". Without those, every quote that is
+    # left starts or ends a text. So the pieces between the quotes are in turn outside and inside a text.
+    pieces = text.replace("\\\\", "").replace('\\"', "").split('"', MAX_QUOTES + 1)     # the last one is the rest
+    outside = sum(len(piece) for piece in pieces[::2])
+    if len(pieces) > MAX_QUOTES + 1 or outside > MAX_OUTSIDE:
+        raise ValueError("the reply has too many parts")
+
+
 def parse_reply(line: bytes, number: int) -> dict:
     """Read one line from the container. Raise ValueError if it is not a proper reply to this request."""
-    try:
-        reply = json.loads(line)
-    except RecursionError:
-        raise ValueError("the reply is nested too deeply") from None
+    text = line.decode("ascii")     # the worker writes all other characters as \u codes
+    check_shape(text)
+    reply = json.loads(text)
     if type(reply) is not dict or set(reply) != REPLY_FIELDS:
         raise ValueError("the reply does not have the expected fields")
     if type(reply["number"]) is not int or reply["number"] != number:
@@ -136,8 +179,11 @@ def parse_reply(line: bytes, number: int) -> dict:
 
     returned = reply["outcome"] == "returned" and type(reply["value"]) is str and reply["error"] is None
     failed = reply["outcome"] == "error" and type(reply["error"]) is str and reply["value"] is None
-    if not returned and not failed:
-        raise ValueError("the reply must have either a value or an error")
+    # These two have no details. "out of time" is not allowed here, because only our side holds the clock.
+    details = [reply["value"], reply["error"], reply["missing_name"]]
+    no_details = reply["outcome"] in ("out of memory", "too large") and details == [None, None, None]
+    if not returned and not failed and not no_details:
+        raise ValueError("the reply does not have the details that belong to its outcome")
     if reply["missing_name"] is not None and type(reply["missing_name"]) is not str:
         raise ValueError("the missing name must be text")
     return reply
@@ -161,7 +207,10 @@ class Container:
         folder = Path(__file__).parent
         names = ["codecheat_values", "codecheat_worker"]
         sources = {name: (folder / f"{name}.py").read_text(encoding="utf-8") for name in names}
-        ready = self.ask(json.dumps(sources), START_LIMIT, can_stop=False)
+        try:
+            ready = self.ask(json.dumps(sources), START_LIMIT, can_stop=False)
+        except SandboxError as error:
+            self.fail_to_start(str(error))
         if ready.outcome != "returned":
             self.fail_to_start(ready.error or ready.outcome)
 
@@ -179,6 +228,7 @@ class Container:
         """Send one request and return what came of it. Without a proper reply, the container is no longer usable.
 
         A proper reply that is just too late is also out of time, but then the container can still be used.
+        Raise SandboxError if the replies stopped because of Docker and not because of the answer.
         """
         number, self.next_number = self.next_number, self.next_number + 1
         self.usable = False
@@ -197,7 +247,10 @@ class Container:
         return result if seconds <= limit else out_of_time
 
     def read_result(self, line: bytes, number: int, seconds: float) -> CallResult:
-        if not line:
+        # A line can also be cut off halfway. One of the full length was cut off by us, so that is a bad reply.
+        if not line.endswith(b"\n") and len(line) < MAX_REPLY:
+            if self.ran_out_of_memory():
+                return CallResult("out of memory", seconds, None, None, None)
             return CallResult("error", seconds, None, "process ended", None)
         try:
             reply = parse_reply(line, number)
@@ -206,8 +259,34 @@ class Container:
         self.usable = True
         return CallResult(reply["outcome"], seconds, reply["value"], reply["error"], reply["missing_name"])
 
+    def ran_out_of_memory(self) -> bool:
+        """Ask Docker why the replies stopped. Raise SandboxError if it was not because the container ended.
+
+        Known limits:
+        - Docker only says that some process in the container was stopped for using too much memory. If that
+          was a program started by the answer, and the answer itself ends later for another reason, that is
+          recorded as out of memory too.
+        - If something outside this program stops the container, such as "docker kill" or "docker stop",
+          Docker's record looks the same as when the answer ends its own process. So it is recorded as
+          "process ended".
+        """
+        try:
+            exit_code = self.process.wait(timeout=COMMAND_LIMIT)
+        except subprocess.TimeoutExpired as error:
+            raise SandboxError(f"the replies of {self.name} stopped, but its docker program did not") from error
+        question = "{{.State.Running}} {{.State.OOMKilled}} {{.State.ExitCode}}"
+        state = run_docker("container", "inspect", "--format", question, self.name)
+        if state.returncode != 0:
+            raise SandboxError(f"could not ask Docker why {self.name} ended: {state.stderr.strip()}")
+        running, out_of_memory, container_exit_code = state.stdout.split()
+        # Our docker program normally ends after the container, with the same exit code. If it was lost, the
+        # container goes on without it, or ends a little later because nobody sends it any requests.
+        if running == "true" or int(container_exit_code) != exit_code:
+            raise SandboxError(f"lost the connection to the container {self.name}")
+        return out_of_memory == "true"
+
     def send_and_read(self, request: bytes) -> bytes:
-        """Send one line and read one line. An empty result means that the container has stopped."""
+        """Send one line and read one line. An empty or unfinished line means that the replies have stopped."""
         try:
             self.process.stdin.write(request)
             self.process.stdin.flush()

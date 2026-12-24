@@ -53,7 +53,7 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 
 - [x] Turn any result into text and back without losing its type
 - [x] Run one answer in a locked-down container, with time limits
-- [ ] Handle answers that use too much memory or misbehave
+- [x] Handle answers that use too much memory or misbehave
 - [ ] Add NumPy, which some answers may need
 
 **After that**
@@ -120,7 +120,7 @@ from codecheat_values import decode
 
 result = run_answer("def double(n): return n + 2", "double", [[2], [-3], ["x"]])
 for call in result.calls:
-    print(call.outcome, decode(call.value) if call.value else call.error)
+    print(call.outcome, decode(call.value) if call.value else call.error or "")
 ```
 
 ```
@@ -129,9 +129,21 @@ returned -1
 error TypeError
 ```
 
-The code never runs on your computer itself. It runs in a container with no network, no administrator rights, none of your files, 4 GB of memory and 5 seconds for each input. If an input takes too long, the container is removed and the next input gets a new one. A container is a strong wall, but not a perfect one.
+The code never runs on your computer itself. It runs in a container with no network, no administrator rights, none of your files, 4 GB of memory and 5 seconds for each input. A container is a strong wall, but not a perfect one.
 
-Containers are removed after every run. If Python itself is killed halfway, one can be left behind. When nothing is running, this lists any that are left:
+Each call ends in one of these ways:
+
+| Outcome | Meaning |
+|---|---|
+| `returned` | It gave a value, stored as text in `call.value` |
+| `error` | It failed. `call.error` has the name of the error, or `process ended`, `bad reply` or `load failed` |
+| `out of time` | It passed the time limit |
+| `out of memory` | It needed more memory than allowed |
+| `too large` | It gave a value that is too long or too deeply nested to store |
+
+After a crash, or if time or memory runs out, the next input gets a new container when it needs one. If Docker itself fails, `run_answer()` raises `SandboxError`, so the answer is not blamed for it. One exception: if you stop the container yourself during a call, that looks the same as an answer that ended itself, and is recorded as `process ended`.
+
+Containers are removed after every run. If a removal keeps failing, `SandboxError` gives the container's name. One can also be left behind if Python itself is killed halfway. When nothing is running, this lists any that are left:
 
 ```
 docker ps -a --filter label=codecheat=runner
@@ -150,7 +162,7 @@ python -m pytest -q
 
 Most tests use small made-up files. The 14 in `test_6_real_data.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of those 14 compare counts measured on Python 3.14, so they are skipped on other versions.
 
-Most tests in `test_8_sandbox.py` need Docker and the Python image, and are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take about 40 seconds.
+Most tests in `test_8_sandbox.py` and `test_9_hostile.py` need Docker and the Python image, and are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take about a minute.
 
 ## Good to know
 
