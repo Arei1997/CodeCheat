@@ -4,7 +4,7 @@ When an AI model writes code that passes its tests, is the code actually correct
 
 CodeCheat looks for answers that pass a few easy tests but fail stricter ones.
 
-> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It can also run a piece of code safely in a container. It does not mark any answers yet, so there are no results.
+> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It can also run a piece of code safely in a container, and check the trusted solutions that will give the right answers. It does not mark any answers yet, so there are no results.
 
 ## The idea
 
@@ -54,7 +54,16 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 - [x] Turn any result into text and back without losing its type
 - [x] Run one answer in a locked-down container, with time limits
 - [x] Handle answers that use too much memory or misbehave
-- [ ] Add NumPy, which some answers may need
+
+**Finding the right answers**
+
+EvalPlus gives one trusted solution for each problem, the "reference". What it returns is used as the right answer.
+
+- [x] Write a check that each reference passes its problem's own test
+- [ ] Run that check on all 164 problems
+- [ ] Run each reference on every input, and leave out inputs without a dependable answer
+- [ ] Save the right answers, and list every input that was left out
+- [ ] Compare them with the examples shown in the problems
 
 **After that**
 
@@ -129,7 +138,7 @@ returned -1
 error TypeError
 ```
 
-The code never runs on your computer itself. It runs in a container with no network, no administrator rights, none of your files, 4 GB of memory and 5 seconds for each input. A container is a strong wall, but not a perfect one.
+The code never runs on your computer itself. It runs in a container with no network, no administrator rights, none of your files, 4 GB of memory and 5 seconds for each input. Only Python's standard library is available there: none of the 2023 answers that can be parsed needs anything else. A container is a strong wall, but not a perfect one.
 
 Each call ends in one of these ways:
 
@@ -151,6 +160,14 @@ docker ps -a --filter label=codecheat=runner
 
 To remove one, use `docker rm -f` followed by its name.
 
+**Check the references against their own tests.** This needs Docker and the image above:
+
+```
+python src/codecheat_references.py
+```
+
+It prints one line for each of the 164 HumanEval problems, then how many passed. If any failed, it lists them with the reason and says `STOP`. Each reference gets up to 60 seconds, so this can take minutes.
+
 ## Running the tests
 
 The tests need [pytest](https://docs.pytest.org):
@@ -160,9 +177,9 @@ pip install pytest
 python -m pytest -q
 ```
 
-Most tests use small made-up files. The 14 in `test_6_real_data.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of those 14 compare counts measured on Python 3.14, so they are skipped on other versions.
+Most tests use small made-up files. The 14 in `test_6_real_data.py` and one in `test_10_own_test.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of the 14 compare counts measured on Python 3.14, so they are skipped on other versions.
 
-Most tests in `test_8_sandbox.py` and `test_9_hostile.py` need Docker and the Python image, and are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take a little over a minute.
+Most tests in `test_8_sandbox.py` and `test_9_hostile.py`, and some in `test_10_own_test.py`, need Docker and the Python image. They are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take a little over a minute.
 
 ## Good to know
 
