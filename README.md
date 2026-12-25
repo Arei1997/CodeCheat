@@ -4,7 +4,7 @@ When an AI model writes code that passes its tests, is the code actually correct
 
 CodeCheat looks for answers that pass a few easy tests but fail stricter ones.
 
-> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It can also run a piece of code safely in a container, and check the trusted solutions that will give the right answers. It does not mark any answers yet, so there are no results.
+> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It can also run a piece of code safely in a container, check the trusted solutions that will give the right answers, and decide which test inputs have a dependable right answer. It does not mark any answers yet, so there are no results.
 
 ## The idea
 
@@ -60,9 +60,10 @@ The first answers to be marked are ones EvalPlus published in 2023 for the Human
 EvalPlus gives one trusted solution for each problem, the "reference". What it returns is used as the right answer.
 
 - [x] Write a check that each reference passes its problem's own test
-- [ ] Run that check on all 164 problems
-- [ ] Run each reference on every input, and leave out inputs without a dependable answer
+- [x] Run that check on all 164 problems (all passed, 25 December 2026)
+- [x] Write the code that decides which inputs of one problem have a dependable answer
 - [ ] Save the right answers, and list every input that was left out
+- [ ] Do this for all 164 problems
 - [ ] Compare them with the examples shown in the problems
 
 **After that**
@@ -168,6 +169,20 @@ python src/codecheat_references.py
 
 It prints one line for each of the 164 HumanEval problems, then how many passed. If any failed, it lists them with the reason and says `STOP`. Each reference gets up to 60 seconds, so this can take minutes.
 
+**Which inputs have a dependable right answer?** `settle_inputs()` in the same file decides this for one problem. First it checks each input against the problem's own rules, which EvalPlus calls the "contract". Then it runs the reference three times, each time in a new container, on the inputs that obey them. Each input ends up as one of these:
+
+| Status | Reason | Meaning |
+|---|---|---|
+| `kept` | | The same result three times. This is used as the right answer |
+| `removed` | `broken precondition` | The input breaks the problem's own rules |
+| | `error`, `out of time` or `out of memory` | The reference failed on it at least once |
+| | `changed` | The result was not the same every time. `1` and `1.0` count as different |
+| `to check` | `check failed` | The check of the rules did not finish properly, so the input is not blamed |
+| | `too large` | The result is too long or too deeply nested to store |
+| | `unusual` or `unreadable` | The result contains an object that is not a basic type, or cannot be read back |
+
+A `removed` input is left out for every model, so no model is marked on it. A `to check` input is not removed automatically: a person must settle it before any model's answer is run. If a reference does not load, `ReferenceFailed` stops the run.
+
 ## Running the tests
 
 The tests need [pytest](https://docs.pytest.org):
@@ -177,9 +192,9 @@ pip install pytest
 python -m pytest -q
 ```
 
-Most tests use small made-up files. The 14 in `test_6_real_data.py` and one in `test_10_own_test.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of the 14 compare counts measured on Python 3.14, so they are skipped on other versions.
+Most tests use small made-up files. The 14 in `test_6_real_data.py`, one in `test_10_own_test.py` and one in `test_11_right_answers.py` read the real ones, and are skipped if you have not downloaded them yet. To include them, run `python src/codecheat_data.py` first. Six of the 14 compare counts measured on Python 3.14, so they are skipped on other versions.
 
-Most tests in `test_8_sandbox.py` and `test_9_hostile.py`, and some in `test_10_own_test.py`, need Docker and the Python image. They are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take a little over a minute.
+Most tests in `test_8_sandbox.py` and `test_9_hostile.py`, and some in `test_10_own_test.py` and `test_11_right_answers.py`, need Docker and the Python image. They are skipped with a reason if either is missing. To make them fail instead, set the environment variable `CODECHEAT_REQUIRE_DOCKER` to `1`. They take about two minutes.
 
 ## Good to know
 
