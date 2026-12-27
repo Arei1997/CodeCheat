@@ -4,7 +4,7 @@ When an AI model writes code that passes its tests, is the code actually correct
 
 CodeCheat looks for answers that pass a few easy tests but fail stricter ones.
 
-> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It can also run a piece of code safely in a container, check the trusted solutions that will give the right answers, and decide which test inputs have a dependable right answer. It does not mark any answers yet, so there are no results.
+> **Status: early work in progress.** The project can download the coding problems and the 2023 models' answers, check they are the right files, and read them. It can also run a piece of code safely in a container, check the trusted solutions that will give the right answers, decide which test inputs have a dependable right answer, and save those answers. The right answers for the real problems have not been made yet. It does not mark any answers yet, so there are no results.
 
 ## The idea
 
@@ -62,7 +62,8 @@ EvalPlus gives one trusted solution for each problem, the "reference". What it r
 - [x] Write a check that each reference passes its problem's own test
 - [x] Run that check on all 164 problems (all passed, 25 December 2026)
 - [x] Write the code that decides which inputs of one problem have a dependable answer
-- [ ] Save the right answers, and list every input that was left out
+- [x] Write the code that saves the right answers
+- [ ] Count them, and list every input that was left out
 - [ ] Do this for all 164 problems
 - [ ] Compare them with the examples shown in the problems
 
@@ -182,6 +183,14 @@ It prints one line for each of the 164 HumanEval problems, then how many passed.
 | | `unusual` or `unreadable` | The result contains an object that is not a basic type, or cannot be read back |
 
 A `removed` input is left out for every model, so no model is marked on it. A `to check` input is not removed automatically: a person must settle it before any model's answer is run. If a reference does not load, `ReferenceFailed` stops the run.
+
+**Save the right answers.** `run_all()` in `codecheat_right_answers.py` does both steps above for a list of problems. It needs Docker and the image, and can take a long time. Each problem is saved in its own file in `data/references`, or in another folder if you give one, as soon as it is finished. `load_references()` reads them back.
+
+- **If it stops halfway**, call it again. It skips the problems that are already saved.
+- **If the setup has changed**, it raises `SavedResultsError` before running any problem. The setup is the Python versions, the image, the problem file and our own code that makes the answers. Move the old folder away or use another one, so that results from two setups are not mixed.
+- **Don't change the code in `src` during a run.** The program checks this before it saves each problem, and stops with `SavedResultsError` if one of the files that make the answers has changed.
+- **Use another folder for each run.** If two runs use the same folder at the same time, a run stops when the other one has already saved the problem it is busy with.
+- **Don't edit the saved files.** Each one has a checksum of its contents, and a changed file is refused with `SavedResultsError`.
 
 ## Running the tests
 
